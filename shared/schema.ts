@@ -46,7 +46,19 @@ export const users = pgTable("users", {
   
   // Email preferences
   emailOnMessage: boolean("email_on_message").notNull().default(true),
+
+  // Online presence
+  lastActiveAt: timestamp("last_active_at"),
 });
+
+export const ONLINE_THRESHOLD_MS = 3 * 60 * 1000;
+
+export function isUserOnline(lastActiveAt?: Date | string | null): boolean {
+  if (!lastActiveAt) return false;
+  const timestamp = new Date(lastActiveAt).getTime();
+  if (isNaN(timestamp)) return false;
+  return Date.now() - timestamp <= ONLINE_THRESHOLD_MS;
+}
 
 export const insertUserSchema = createInsertSchema(users).omit({ 
   id: true, 
@@ -59,6 +71,7 @@ export const insertUserSchema = createInsertSchema(users).omit({
   ageVerificationPhoto: true,
   ageVerificationSubmittedAt: true,
   emailOnMessage: true,
+  lastActiveAt: true,
 }).extend({
   password: z.string().min(6, "Password must be at least 6 characters"),
   email: z.string().email("Please enter a valid email address"),
@@ -89,6 +102,7 @@ export const messages = pgTable("messages", {
   senderId: integer("sender_id").notNull().references(() => users.id),
   receiverId: integer("receiver_id").notNull().references(() => users.id),
   content: text("content").notNull(),
+  imageUrl: text("image_url"),
   isRead: boolean("is_read").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -219,6 +233,18 @@ export const MEETING_PREFERENCES = [
   "Online Only",
   "IRL Only",
   "Both Online and IRL",
+] as const;
+
+export const DRINKING_OPTIONS = [
+  "Never",
+  "Socially",
+  "Regularly",
+] as const;
+
+export const SMOKING_OPTIONS = [
+  "Never",
+  "Sometimes",
+  "Regularly",
 ] as const;
 
 export const ROLES = [

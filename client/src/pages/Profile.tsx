@@ -12,8 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { ProfilePicture, StatusUpdate, User as UserType } from "@shared/schema";
-import { SEEKING_TYPES, RELATIONSHIP_TYPES, GAMING_PLATFORMS, MEETING_PREFERENCES } from "@shared/schema";
+import { SEEKING_TYPES, RELATIONSHIP_TYPES, GAMING_PLATFORMS, MEETING_PREFERENCES, DRINKING_OPTIONS, SMOKING_OPTIONS, REPORT_REASONS, isUserOnline } from "@shared/schema";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface StatusWithUser extends StatusUpdate {
   user: UserType | undefined;
@@ -38,6 +39,9 @@ export default function Profile() {
   const [isEditingStatus, setIsEditingStatus] = useState(false);
   const [newStatus, setNewStatus] = useState("");
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showReportDialog, setShowReportDialog] = useState(false);
+  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
+  const [reportDetails, setReportDetails] = useState("");
   const [isEditingMatchQuestions, setIsEditingMatchQuestions] = useState(false);
   const [matchQuestions, setMatchQuestions] = useState({
     seekingType: "",
@@ -165,11 +169,35 @@ export default function Profile() {
     }
   };
 
+  const reportMutation = useMutation({
+    mutationFn: async ({ reason, details }: { reason: string; details: string }) => {
+      const res = await apiRequest("POST", "/api/reports", {
+        reportedUserId: id,
+        reason,
+        details: details.trim() || undefined,
+      });
+      return res.json();
+    },
+    onSuccess: () => {
+      setShowReportDialog(false);
+      setReportReason(REPORT_REASONS[0]);
+      setReportDetails("");
+      toast({
+        title: "Report Submitted",
+        description: "Thank you for keeping our community safe. Our moderators will review this profile.",
+      });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: "Failed to submit report",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   const handleReport = () => {
-    toast({
-      title: "Report Submitted",
-      description: "Thank you for keeping our community safe. We will review this profile.",
-    });
+    setShowReportDialog(true);
   };
   
   const handleUsernameEdit = () => {
@@ -200,7 +228,7 @@ export default function Profile() {
   };
 
   const handleBioEdit = () => {
-    setNewBio(user?.bio || "");
+    setNewBio(user?.bio || user?.aboutMe || "");
     setIsEditingBio(true);
   };
 
@@ -226,14 +254,28 @@ export default function Profile() {
   };
 
   const handleMatchQuestionsEdit = () => {
+    const normalizeDrinking = (val?: string | null) => {
+      if (!val) return "";
+      if (val === "No") return "Never";
+      if (val === "Sometimes") return "Socially";
+      if (val === "Yes") return "Regularly";
+      return val;
+    };
+    const normalizeSmoking = (val?: string | null) => {
+      if (!val) return "";
+      if (val === "No") return "Never";
+      if (val === "Yes") return "Regularly";
+      return val;
+    };
+
     setMatchQuestions({
       seekingType: user?.seekingType || "",
       relationshipType: user?.relationshipType || "",
       meetingPreference: user?.meetingPreference || "",
       gamingPlatform: user?.gamingPlatform || "",
       catOrDog: user?.catOrDog || "",
-      drinking: user?.drinking || "",
-      smoking: user?.smoking || "",
+      drinking: normalizeDrinking(user?.drinking),
+      smoking: normalizeSmoking(user?.smoking),
     });
     setIsEditingMatchQuestions(true);
   };
@@ -367,6 +409,15 @@ export default function Profile() {
                   </div>
                 )}
                 <div className="flex flex-wrap items-center gap-3">
+                   {isUserOnline(user.lastActiveAt) && (
+                     <span
+                       className="flex items-center gap-1.5 px-3 py-1 bg-green-100 dark:bg-green-900/40 text-green-800 dark:text-green-300 rounded-lg text-sm font-medium border border-green-200 dark:border-green-700"
+                       data-testid="badge-online-status"
+                     >
+                       <span className="w-2 h-2 rounded-full bg-green-500" />
+                       Online & Available to Chat
+                     </span>
+                   )}
                    <span className="flex items-center gap-1.5 px-3 py-1 bg-purple-100 dark:bg-purple-800 text-purple-800 dark:text-purple-100 rounded-lg text-sm font-medium border border-purple-200 dark:border-purple-700">
                      <User className="w-4 h-4" /> {user.role}
                    </span>
@@ -453,22 +504,24 @@ export default function Profile() {
               
               <div className="flex items-center gap-2">
                 {!isOwnProfile && (
-                  <Button
-                    onClick={goToMessages}
-                    data-testid="button-send-message"
-                  >
-                    <MessageCircle className="w-4 h-4 mr-2" />
-                    Message
-                  </Button>
+                  <>
+                    <Button
+                      onClick={goToMessages}
+                      data-testid="button-send-message"
+                    >
+                      <MessageCircle className="w-4 h-4 mr-2" />
+                      Message
+                    </Button>
+                    <button 
+                      onClick={handleReport}
+                      className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      data-testid="button-report-profile"
+                    >
+                      <Flag className="w-4 h-4" />
+                      Report
+                    </button>
+                  </>
                 )}
-                <button 
-                  onClick={handleReport}
-                  className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                  data-testid="button-report-profile"
-                >
-                  <Flag className="w-4 h-4" />
-                  Report
-                </button>
               </div>
             </div>
 
@@ -521,7 +574,7 @@ export default function Profile() {
                     </div>
                   ) : (
                     <p className="text-gray-900 dark:text-gray-100 leading-relaxed whitespace-pre-line text-lg mobile-text-fix">
-                      {user.bio || "This user was too lazy to write a bio! LAAAAAME!"}
+                      {user.bio || user.aboutMe || "This user was too lazy to write a bio! LAAAAAME!"}
                     </p>
                   )}
                 </section>
@@ -621,9 +674,9 @@ export default function Profile() {
                               <SelectValue placeholder="Select..." />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="Never">Never</SelectItem>
-                              <SelectItem value="Socially">Socially</SelectItem>
-                              <SelectItem value="Regularly">Regularly</SelectItem>
+                              {DRINKING_OPTIONS.map((option) => (
+                                <SelectItem key={option} value={option}>{option}</SelectItem>
+                              ))}
                             </SelectContent>
                           </Select>
                         </div>
@@ -634,9 +687,9 @@ export default function Profile() {
                               <SelectValue placeholder="Select..." />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="Never">Never</SelectItem>
-                              <SelectItem value="Sometimes">Sometimes</SelectItem>
-                              <SelectItem value="Regularly">Regularly</SelectItem>
+                              {SMOKING_OPTIONS.map((option) => (
+                                <SelectItem key={option} value={option}>{option}</SelectItem>
+                              ))}
                             </SelectContent>
                           </Select>
                         </div>
@@ -867,6 +920,60 @@ export default function Profile() {
                 </div>
               </div>
             )}
+
+            <Dialog open={showReportDialog} onOpenChange={setShowReportDialog}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Report {user.username}</DialogTitle>
+                  <DialogDescription>
+                    Let our moderators know why you are reporting this profile. Reports are kept confidential.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4 py-2">
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Reason</label>
+                    <Select value={reportReason} onValueChange={setReportReason}>
+                      <SelectTrigger data-testid="select-report-reason">
+                        <SelectValue placeholder="Select a reason" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {REPORT_REASONS.map((reason) => (
+                          <SelectItem key={reason} value={reason}>{reason}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Additional Details (optional)</label>
+                    <Textarea
+                      value={reportDetails}
+                      onChange={(e) => setReportDetails(e.target.value)}
+                      placeholder="Provide any extra context to help our moderators..."
+                      rows={3}
+                      data-testid="textarea-report-details"
+                    />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button
+                    variant="outline"
+                    onClick={() => setShowReportDialog(false)}
+                    disabled={reportMutation.isPending}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    onClick={() => reportMutation.mutate({ reason: reportReason, details: reportDetails })}
+                    disabled={reportMutation.isPending}
+                    data-testid="button-submit-report"
+                  >
+                    {reportMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Flag className="w-4 h-4 mr-2" />}
+                    Submit Report
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
       </div>

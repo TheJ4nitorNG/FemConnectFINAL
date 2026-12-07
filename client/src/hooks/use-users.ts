@@ -23,6 +23,7 @@ export function useUsers(filters?: UserFilters) {
       if (!res.ok) throw new Error("Failed to fetch users");
       return api.users.list.responses[200].parse(await res.json());
     },
+    refetchInterval: 30000,
   });
 }
 
@@ -36,6 +37,7 @@ export function useUser(id: number) {
       return api.users.get.responses[200].parse(await res.json());
     },
     enabled: !!id,
+    refetchInterval: 30000,
   });
 }
 

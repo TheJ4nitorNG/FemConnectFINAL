@@ -5,7 +5,7 @@ import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import { Link, useLocation } from "wouter";
 import { api, ROLES, LOCATIONS, SUBREGIONS, REGIONS } from "@shared/routes";
-import { SEEKING_TYPES, RELATIONSHIP_TYPES, GAMING_PLATFORMS, INPUT_PREFERENCES, MEETING_PREFERENCES } from "@shared/schema";
+import { SEEKING_TYPES, RELATIONSHIP_TYPES, GAMING_PLATFORMS, INPUT_PREFERENCES, MEETING_PREFERENCES, DRINKING_OPTIONS, SMOKING_OPTIONS } from "@shared/schema";
 import { Loader2, ArrowRight, ShieldCheck, ArrowLeft, Check, Circle, Upload, Camera } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -42,7 +42,7 @@ export default function AuthPage() {
           <p className="text-gray-500 mt-2">Find teh perfect femboy snuggle buddy!!</p>
         </div>
 
-        <div className="bg-white rounded-3xl shadow-xl border border-white/50 backdrop-blur-sm overflow-hidden">
+        <div className="bg-white rounded-3xl shadow-xl border border-white/50 backdrop-blur-sm overflow-hidden light-surface">
           <div className="flex border-b border-gray-100">
             <button
               onClick={() => setIsLogin(true)}
@@ -306,7 +306,7 @@ function RegisterForm() {
     username: "",
     email: "",
     password: "",
-    age: 18,
+    age: "",
     location: LOCATIONS[0],
     subregion: "",
     role: ROLES[0],
@@ -346,8 +346,13 @@ function RegisterForm() {
         toast({ title: "Password must be at least 6 characters", variant: "destructive" });
         return;
       }
-      if (formData.age < 18) {
+      const parsedAge = parseInt(formData.age, 10);
+      if (isNaN(parsedAge) || parsedAge < 18) {
         toast({ title: "You must be at least 18 years old", variant: "destructive" });
+        return;
+      }
+      if (parsedAge > 120) {
+        toast({ title: "Please enter a valid age", variant: "destructive" });
         return;
       }
       if (formData.connectionGoal.length < 10) {
@@ -363,8 +368,11 @@ function RegisterForm() {
   };
 
   const handleSubmit = () => {
+    const parsedAge = parseInt(formData.age, 10);
     const finalData = { 
       ...formData, 
+      age: parsedAge,
+      bio: formData.bio.trim() || formData.aboutMe.trim(),
       hasAgreedToRules: true,
       region: "NA" 
     };
@@ -475,12 +483,17 @@ function RegisterForm() {
               <div className="space-y-2">
                 <label className="text-sm font-medium text-gray-700">Age (18+) *</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={formData.age}
-                  onChange={(e) => updateFormData("age", parseInt(e.target.value) || 18)}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, "").slice(0, 3);
+                    updateFormData("age", digits);
+                  }}
                   data-testid="input-register-age"
                   className="w-full px-3 py-2.5 rounded-lg border border-gray-200 focus:border-purple-500 outline-none ios-input-fix"
-                  min={18}
+                  placeholder="18"
                 />
               </div>
             </div>
@@ -740,9 +753,9 @@ function RegisterForm() {
                     className="w-full px-3 py-2.5 rounded-lg border border-gray-200 focus:border-purple-500 outline-none ios-input-fix"
                   >
                     <option value="">Select...</option>
-                    <option value="Yes">Yes</option>
-                    <option value="No">No</option>
-                    <option value="Sometimes">Sometimes</option>
+                    {DRINKING_OPTIONS.map((option) => (
+                      <option key={option} value={option}>{option}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -756,9 +769,9 @@ function RegisterForm() {
                   className="w-full px-3 py-2.5 rounded-lg border border-gray-200 focus:border-purple-500 outline-none ios-input-fix"
                 >
                   <option value="">Select...</option>
-                  <option value="Yes">Yes</option>
-                  <option value="No">No</option>
-                  <option value="Sometimes">Sometimes</option>
+                  {SMOKING_OPTIONS.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
                 </select>
               </div>
 

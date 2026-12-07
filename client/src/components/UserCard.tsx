@@ -1,4 +1,4 @@
-import { User, StatusUpdate } from "@shared/schema";
+import { User, StatusUpdate, isUserOnline } from "@shared/schema";
 import { Link } from "wouter";
 import { MapPin, Clock, Heart } from "lucide-react";
 import { motion } from "framer-motion";
@@ -45,6 +45,7 @@ export function UserCard({ user, index = 0 }: UserCardProps) {
   });
   
   const userStatus = allStatuses.find(s => s.userId === user.id);
+  const online = isUserOnline(user.lastActiveAt);
   
   const bannerUrl = user.bannerPicture 
     ? `/objects/${user.bannerPicture.replace("/objects/", "")}`
@@ -69,7 +70,7 @@ export function UserCard({ user, index = 0 }: UserCardProps) {
             style={bannerUrl ? { backgroundImage: `url(${bannerUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {}}
           >
              <div className="absolute -bottom-10 left-6">
-               <div className="w-20 h-20 rounded-2xl bg-white p-1 shadow-lg transform rotate-3 group-hover:rotate-0 transition-transform duration-300">
+               <div className="relative w-20 h-20 rounded-2xl bg-white p-1 shadow-lg transform rotate-3 group-hover:rotate-0 transition-transform duration-300">
                   {profileUrl ? (
                     <img 
                       src={profileUrl} 
@@ -80,6 +81,13 @@ export function UserCard({ user, index = 0 }: UserCardProps) {
                     <div className={`w-full h-full rounded-xl bg-gradient-to-br ${getGradient(user.username)} opacity-80 flex items-center justify-center`}>
                       <span className="text-2xl font-bold text-white uppercase">{user.username.slice(0, 2)}</span>
                     </div>
+                  )}
+                  {online && (
+                    <span
+                      className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-green-500 ring-2 ring-white"
+                      title="Online & available to chat"
+                      data-testid={`online-indicator-${user.id}`}
+                    />
                   )}
                </div>
              </div>
@@ -97,6 +105,15 @@ export function UserCard({ user, index = 0 }: UserCardProps) {
                 <span className="px-3 py-1 rounded-full text-xs font-semibold bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 border border-purple-100 dark:border-purple-800">
                   {user.role}
                 </span>
+                {online && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800"
+                    data-testid={`online-badge-${user.id}`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
+                    Online
+                  </span>
+                )}
                 {compatibility && (
                   compatibility.answeredQuestions ? (
                     <div 

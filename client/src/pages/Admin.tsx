@@ -4,12 +4,13 @@ import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { User } from "@shared/schema";
+import { User, Report } from "@shared/schema";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,7 +22,13 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Shield, ShieldOff, Trash2, UserCheck, UserX, Search, Users, ShieldAlert, Mail, Loader2 } from "lucide-react";
+import { Shield, ShieldOff, Trash2, UserCheck, UserX, Search, Users, ShieldAlert, Mail, Loader2, Flag, CheckCircle, XCircle } from "lucide-react";
+import { formatDistanceToNow } from "date-fns";
+
+interface ReportWithDetails extends Report {
+  reporter: User | null;
+  reportedUser: User | null;
+}
 
 export default function Admin() {
   const { user, isLoading: authLoading } = useAuth();
@@ -34,6 +41,25 @@ export default function Admin() {
   const { data: allUsers = [], isLoading } = useQuery<User[]>({
     queryKey: ["/api/admin/users"],
     enabled: !authLoading && isAdmin,
+  });
+
+  const { data: allReports = [], isLoading: reportsLoading } = useQuery<ReportWithDetails[]>({
+    queryKey: ["/api/admin/reports"],
+    enabled: !authLoading && isAdmin,
+  });
+
+  const updateReportMutation = useMutation({
+    mutationFn: async ({ reportId, status }: { reportId: number; status: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/reports/${reportId}`, { status });
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/reports"] });
+      toast({ title: "Success", description: "Report status updated" });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
   });
 
   const shadowBanMutation = useMutation({
@@ -134,6 +160,7 @@ export default function Admin() {
     total: allUsers.length,
     shadowBanned: allUsers.filter((u) => u.isShadowBanned).length,
     admins: allUsers.filter((u) => u.isAdmin).length,
+    pendingReports: allReports.filter((r) => r.status === "pending").length,
   };
 
   return (
@@ -162,7 +189,7 @@ export default function Admin() {
           </Button>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-4">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
               <CardTitle className="text-sm font-medium">Total Users</CardTitle>
@@ -190,8 +217,33 @@ export default function Admin() {
               <div className="text-2xl font-bold" data-testid="text-moderators">{stats.admins}</div>
             </CardContent>
           </Card>
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+              <CardTitle className="text-sm font-medium">Pending Reports</CardTitle>
+              <Flag className="w-4 h-4 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold" data-testid="text-pending-reports">{stats.pendingReports}</div>
+            </CardContent>
+          </Card>
         </div>
 
+        <Tabs defaultValue="users" className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="users" data-testid="tab-admin-users">
+              Users ({stats.total})
+            </TabsTrigger>
+            <TabsTrigger value="reports" data-testid="tab-admin-reports">
+              Reports
+              {stats.pendingReports > 0 && (
+                <Badge variant="destructive" className="ml-2 text-xs px-1.5 py-0">
+                  {stats.pendingReports}
+                </Badge>
+              )}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="users">
         <Card>
           <CardHeader>
             <CardTitle>User Management</CardTitle>
@@ -350,6 +402,112 @@ export default function Admin() {
             )}
           </CardContent>
         </Card>
+          </TabsContent>
+
+          <TabsContent value="reports">
+            <Card>
+              <CardHeader>
+                <CardTitle>User Reports</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {reportsLoading ? (
+                  <div className="text-center py-8 text-muted-foreground">Loading reports...</div>
+                ) : allReports.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground">No reports submitted yet</div>
+                ) : (
+                  <div className="space-y-3">
+                    {allReports.map((report) => (
+                      <div
+                        key={report.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-lg border"
+                        data-testid={`row-report-${report.id}`}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge
+                              variant={
+                                report.status === "pending"
+                                  ? "destructive"
+                                  : report.status === "resolved"
+                                  ? "default"
+                                  : "secondary"
+                              }
+                            >
+                              {report.status}
+                            </Badge>
+                            <span className="font-semibold text-sm">{report.reason}</span>
+                            {report.createdAt && (
+                              <span className="text-xs text-muted-foreground">
+                                {formatDistanceToNow(new Date(report.createdAt), { addSuffix: true })}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm text-muted-foreground">
+                            Reported user:{" "}
+                            {report.reportedUser ? (
+                              <span
+                                className="font-medium text-foreground cursor-pointer hover:underline"
+                                onClick={() => navigate(`/profile/${report.reportedUser!.id}`)}
+                              >
+                                {report.reportedUser.username}
+                              </span>
+                            ) : (
+                              <span>Unknown</span>
+                            )}{" "}
+                            • Reported by:{" "}
+                            <span className="font-medium text-foreground">
+                              {report.reporter?.username || "Unknown"}
+                            </span>
+                          </p>
+                          {report.details && (
+                            <p className="text-sm text-foreground/90 mt-1">{report.details}</p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+                          {report.status === "pending" ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => updateReportMutation.mutate({ reportId: report.id, status: "resolved" })}
+                                disabled={updateReportMutation.isPending}
+                                data-testid={`button-resolve-report-${report.id}`}
+                              >
+                                <CheckCircle className="w-4 h-4 mr-1" />
+                                Resolve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => updateReportMutation.mutate({ reportId: report.id, status: "dismissed" })}
+                                disabled={updateReportMutation.isPending}
+                                data-testid={`button-dismiss-report-${report.id}`}
+                              >
+                                <XCircle className="w-4 h-4 mr-1" />
+                                Dismiss
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => updateReportMutation.mutate({ reportId: report.id, status: "pending" })}
+                              disabled={updateReportMutation.isPending}
+                              data-testid={`button-reopen-report-${report.id}`}
+                            >
+                              Reopen
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
       </div>
     </Layout>
   );

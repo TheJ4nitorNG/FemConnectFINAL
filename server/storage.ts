@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { users, messages, passwordResetTokens, profilePictures, reports, statusUpdates, type User, type InsertUser, type Message, type InsertMessage, type PasswordResetToken, type ProfilePicture, type InsertProfilePicture, type Report, type InsertReport, type StatusUpdate, type InsertStatusUpdate } from "@shared/schema";
-import { eq, and, or, desc, lt, isNull, asc, ilike, gt } from "drizzle-orm";
+import { eq, and, or, desc, lt, isNull, asc, ilike, gt, sql, inArray } from "drizzle-orm";
 
 export interface IStorage {
   getUser(id: number): Promise<User | undefined>;
@@ -10,6 +10,7 @@ export interface IStorage {
   createUser(user: InsertUser): Promise<User>;
   getUsers(role?: string, region?: string): Promise<User[]>;
   updateUser(id: number, updates: Partial<User>): Promise<User>;
+  updateLastActive(userId: number, timestamp: Date | null): Promise<void>;
   updatePassword(userId: number, hashedPassword: string): Promise<void>;
   
   createMessage(message: InsertMessage): Promise<Message>;
@@ -56,12 +57,20 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getUserByUsername(username: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.username, username));
+    const normalized = username.trim().toLowerCase();
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.username}) = ${normalized}`);
     return user;
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.email, email));
+    const normalized = email.trim().toLowerCase();
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${normalized}`);
     return user;
   }
 
@@ -95,6 +104,10 @@ export class DatabaseStorage implements IStorage {
   async updateUser(id: number, updates: Partial<User>): Promise<User> {
     const [user] = await db.update(users).set(updates).where(eq(users.id, id)).returning();
     return user;
+  }
+
+  async updateLastActive(userId: number, timestamp: Date | null): Promise<void> {
+    await db.update(users).set({ lastActiveAt: timestamp }).where(eq(users.id, userId));
   }
 
   async createMessage(message: InsertMessage): Promise<Message> {
@@ -209,11 +222,36 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteUser(userId: number): Promise<boolean> {
-    await db.delete(profilePictures).where(eq(profilePictures.userId, userId));
-    await db.delete(messages).where(or(eq(messages.senderId, userId), eq(messages.receiverId, userId)));
-    await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
-    const result = await db.delete(users).where(eq(users.id, userId)).returning();
-    return result.length > 0;
+    return await db.transaction(async (tx) => {
+      const userMessages = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(or(eq(messages.senderId, userId), eq(messages.receiverId, userId)));
+      const messageIds = userMessages.map((m) => m.id);
+
+      const reportConditions = [
+        eq(reports.reporterId, userId),
+        eq(reports.reportedUserId, userId),
+      ];
+      if (messageIds.length > 0) {
+        reportConditions.push(inArray(reports.reportedMessageId, messageIds));
+      }
+      await tx.delete(reports).where(or(...reportConditions));
+      await tx
+        .update(reports)
+        .set({ resolvedBy: null })
+        .where(eq(reports.resolvedBy, userId));
+
+      await tx.delete(statusUpdates).where(eq(statusUpdates.userId, userId));
+      await tx.delete(profilePictures).where(eq(profilePictures.userId, userId));
+      await tx
+        .delete(messages)
+        .where(or(eq(messages.senderId, userId), eq(messages.receiverId, userId)));
+      await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
+
+      const result = await tx.delete(users).where(eq(users.id, userId)).returning();
+      return result.length > 0;
+    });
   }
 
   async setUserAdmin(userId: number, isAdmin: boolean): Promise<User | undefined> {

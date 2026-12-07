@@ -8,9 +8,11 @@ import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card } from "@/components/ui/card";
 import { useAuth } from "@/hooks/use-auth";
+import { useUpload } from "@/hooks/use-upload";
+import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { Send, ArrowLeft, User, Loader2, MessageCircle } from "lucide-react";
-import type { User as UserType, Message } from "@shared/schema";
+import { Send, ArrowLeft, User, Loader2, MessageCircle, ImagePlus, X } from "lucide-react";
+import { isUserOnline, type User as UserType, type Message } from "@shared/schema";
 import { formatDistanceToNow } from "date-fns";
 
 interface Conversation {
@@ -21,9 +23,14 @@ interface Conversation {
 
 export default function Messages() {
   const { user: currentUser } = useAuth();
+  const { uploadFile, isUploading } = useUpload();
+  const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [selectedPartnerId, setSelectedPartnerId] = useState<number | null>(null);
   const [messageInput, setMessageInput] = useState("");
+  const [pendingImagePath, setPendingImagePath] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Check for ?user= query parameter
@@ -37,41 +44,80 @@ export default function Messages() {
 
   const { data: conversations = [], isLoading: loadingConversations } = useQuery<Conversation[]>({
     queryKey: ["/api/messages/conversations"],
+    refetchInterval: 10000,
   });
 
   // Fetch user info when selected from query param (might not be in conversations yet)
   const { data: selectedUserFromParam } = useQuery<UserType>({
     queryKey: ["/api/users", selectedPartnerId],
     enabled: !!selectedPartnerId && !conversations.find(c => c.partnerId === selectedPartnerId),
+    refetchInterval: 15000,
   });
 
   const { data: messages = [], isLoading: loadingMessages } = useQuery<Message[]>({
     queryKey: ["/api/messages", selectedPartnerId],
     enabled: !!selectedPartnerId,
+    refetchInterval: 5000,
   });
 
   const selectedPartner = conversations.find(c => c.partnerId === selectedPartnerId)?.partner || selectedUserFromParam;
 
   const sendMessage = useMutation({
-    mutationFn: async (content: string) => {
+    mutationFn: async ({ content, imageUrl }: { content: string; imageUrl?: string | null }) => {
       const res = await apiRequest("POST", "/api/messages", {
         receiverId: selectedPartnerId,
         content,
+        imageUrl: imageUrl || undefined,
       });
       return res.json();
     },
     onSuccess: () => {
       setMessageInput("");
+      setPendingImagePath(null);
       queryClient.invalidateQueries({ queryKey: ["/api/messages", selectedPartnerId] });
       queryClient.invalidateQueries({ queryKey: ["/api/messages/conversations"] });
     },
+    onError: (error: Error) => {
+      toast({ title: "Failed to send message", description: error.message, variant: "destructive" });
+    },
   });
+
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      toast({ title: "Please select an image file", variant: "destructive" });
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      toast({ title: "Image must be less than 10MB", variant: "destructive" });
+      return;
+    }
+
+    const uploaded = await uploadFile(file);
+    if (uploaded) {
+      setPendingImagePath(uploaded.objectPath);
+    } else {
+      toast({ title: "Failed to upload photo", variant: "destructive" });
+    }
+  };
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (messageInput.trim() && selectedPartnerId) {
-      sendMessage.mutate(messageInput.trim());
+    if ((messageInput.trim() || pendingImagePath) && selectedPartnerId) {
+      sendMessage.mutate({
+        content: messageInput.trim(),
+        imageUrl: pendingImagePath,
+      });
     }
+  };
+
+  const getObjectUrl = (path: string | null | undefined) => {
+    if (!path) return null;
+    return `/objects/${path.replace("/objects/", "")}`;
   };
 
   useEffect(() => {
@@ -113,6 +159,7 @@ export default function Messages() {
                   {conversations.map((conv) => {
                     const profileUrl = getProfilePictureUrl(conv.partner);
                     const isUnread = !conv.lastMessage.isRead && conv.lastMessage.receiverId === currentUser?.id;
+                    const partnerOnline = isUserOnline(conv.partner?.lastActiveAt);
                     return (
                       <button
                         key={conv.partnerId}
@@ -122,14 +169,22 @@ export default function Messages() {
                         }`}
                         data-testid={`button-conversation-${conv.partnerId}`}
                       >
-                        <Avatar className="w-12 h-12">
-                          {profileUrl ? (
-                            <AvatarImage src={profileUrl} alt={conv.partner?.username} />
-                          ) : null}
-                          <AvatarFallback>
-                            <User className="w-6 h-6" />
-                          </AvatarFallback>
-                        </Avatar>
+                        <div className="relative flex-shrink-0">
+                          <Avatar className="w-12 h-12">
+                            {profileUrl ? (
+                              <AvatarImage src={profileUrl} alt={conv.partner?.username} />
+                            ) : null}
+                            <AvatarFallback>
+                              <User className="w-6 h-6" />
+                            </AvatarFallback>
+                          </Avatar>
+                          {partnerOnline && (
+                            <span
+                              className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-green-500 ring-2 ring-white dark:ring-gray-900"
+                              title="Online & available to chat"
+                            />
+                          )}
+                        </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
                             <span className={`font-medium truncate ${isUnread ? 'text-foreground' : 'text-foreground/80'}`}>
@@ -143,7 +198,7 @@ export default function Messages() {
                           </div>
                           <p className={`text-sm truncate ${isUnread ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>
                             {conv.lastMessage.senderId === currentUser?.id ? 'You: ' : ''}
-                            {conv.lastMessage.content}
+                            {conv.lastMessage.content || (conv.lastMessage.imageUrl ? 'Sent a photo' : '')}
                           </p>
                         </div>
                         {isUnread && (
@@ -175,17 +230,30 @@ export default function Messages() {
                     className="flex items-center gap-3 hover-elevate rounded-lg p-1 -m-1"
                     data-testid="button-view-profile"
                   >
-                    <Avatar className="w-10 h-10">
-                      {getProfilePictureUrl(selectedPartner) ? (
-                        <AvatarImage src={getProfilePictureUrl(selectedPartner)!} alt={selectedPartner.username} />
-                      ) : null}
-                      <AvatarFallback>
-                        <User className="w-5 h-5" />
-                      </AvatarFallback>
-                    </Avatar>
-                    <div>
+                    <div className="relative">
+                      <Avatar className="w-10 h-10">
+                        {getProfilePictureUrl(selectedPartner) ? (
+                          <AvatarImage src={getProfilePictureUrl(selectedPartner)!} alt={selectedPartner.username} />
+                        ) : null}
+                        <AvatarFallback>
+                          <User className="w-5 h-5" />
+                        </AvatarFallback>
+                      </Avatar>
+                      {isUserOnline(selectedPartner.lastActiveAt) && (
+                        <span
+                          className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 ring-2 ring-white dark:ring-gray-900"
+                          title="Online & available to chat"
+                        />
+                      )}
+                    </div>
+                    <div className="text-left">
                       <p className="font-medium text-foreground">{selectedPartner.username}</p>
-                      <p className="text-xs text-muted-foreground">{selectedPartner.role}</p>
+                      <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                        <span>{selectedPartner.role}</span>
+                        {isUserOnline(selectedPartner.lastActiveAt) && (
+                          <span className="text-green-600 dark:text-green-400 font-medium">• Online</span>
+                        )}
+                      </p>
                     </div>
                   </button>
                 </div>
@@ -204,6 +272,7 @@ export default function Messages() {
                     <div className="space-y-3">
                       {messages.map((msg) => {
                         const isOwn = msg.senderId === currentUser?.id;
+                        const msgImageUrl = getObjectUrl(msg.imageUrl);
                         return (
                           <div
                             key={msg.id}
@@ -217,7 +286,16 @@ export default function Messages() {
                                   : 'bg-muted text-foreground rounded-bl-md'
                               }`}
                             >
-                              <p className="break-words">{msg.content}</p>
+                              {msgImageUrl && (
+                                <img
+                                  src={msgImageUrl}
+                                  alt="Shared photo"
+                                  onClick={() => setLightboxImage(msgImageUrl)}
+                                  className="rounded-xl max-w-full max-h-64 object-cover cursor-pointer mb-1.5"
+                                  data-testid={`message-image-${msg.id}`}
+                                />
+                              )}
+                              {msg.content && <p className="break-words">{msg.content}</p>}
                               {msg.createdAt && (
                                 <p className={`text-xs mt-1 ${isOwn ? 'text-purple-200' : 'text-muted-foreground'}`}>
                                   {formatDistanceToNow(new Date(msg.createdAt), { addSuffix: true })}
@@ -232,7 +310,52 @@ export default function Messages() {
                   )}
                 </ScrollArea>
 
+                {pendingImagePath && (
+                  <div className="px-4 pt-3 pb-1 border-t flex items-center gap-3">
+                    <div className="relative inline-block">
+                      <img
+                        src={getObjectUrl(pendingImagePath)!}
+                        alt="Selected preview"
+                        className="h-16 w-16 object-cover rounded-lg border"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPendingImagePath(null)}
+                        className="absolute -top-2 -right-2 p-1 bg-red-500 text-white rounded-full shadow"
+                        title="Remove photo"
+                        data-testid="button-remove-pending-photo"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <span className="text-xs text-muted-foreground">Photo ready to send</span>
+                  </div>
+                )}
+
                 <form onSubmit={handleSend} className="p-4 border-t flex gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoSelect}
+                    className="hidden"
+                    data-testid="input-message-photo"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploading || sendMessage.isPending}
+                    title="Send a photo"
+                    data-testid="button-attach-photo"
+                  >
+                    {isUploading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-4 h-4" />
+                    )}
+                  </Button>
                   <Input
                     value={messageInput}
                     onChange={(e) => setMessageInput(e.target.value)}
@@ -242,7 +365,7 @@ export default function Messages() {
                   />
                   <Button
                     type="submit"
-                    disabled={!messageInput.trim() || sendMessage.isPending}
+                    disabled={(!messageInput.trim() && !pendingImagePath) || isUploading || sendMessage.isPending}
                     data-testid="button-send-message"
                   >
                     {sendMessage.isPending ? (
@@ -265,6 +388,28 @@ export default function Messages() {
           </div>
         </Card>
       </div>
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="relative max-w-4xl max-h-[90vh]">
+            <img
+              src={lightboxImage}
+              alt="Full size photo"
+              className="max-w-full max-h-[90vh] object-contain rounded-lg"
+            />
+            <button
+              onClick={() => setLightboxImage(null)}
+              className="absolute top-4 right-4 p-2 bg-white/20 hover:bg-white/30 rounded-full text-white transition-colors"
+              data-testid="button-close-message-lightbox"
+            >
+              <X className="w-6 h-6" />
+            </button>
+          </div>
+        </div>
+      )}
     </Layout>
   );
 }

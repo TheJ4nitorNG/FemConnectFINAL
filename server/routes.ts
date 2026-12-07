@@ -1,11 +1,20 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { setupAuth, hashPassword, sendProfilePictureReminderEmail, sendMessageNotificationEmail, sendReportNotificationEmail } from "./auth";
+import {
+  setupAuth,
+  hashPassword,
+  sendProfilePictureReminderEmail,
+  sendMessageNotificationEmail,
+  sendReportNotificationEmail,
+  sanitizeSelfUser,
+  sanitizePublicUser,
+  sanitizeAdminUser,
+} from "./auth";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { insertUserSchema, users, statusUpdates } from "@shared/schema";
 import { eq, sql } from "drizzle-orm";
-import { db } from "./db";
+import { db, pool } from "./db";
 import { registerObjectStorageRoutes } from "./replit_integrations/object_storage";
 
 async function seed() {
@@ -66,9 +75,43 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express,
 ): Promise<Server> {
+  // Ensure newly added columns exist even before a manual drizzle-kit push
+  await pool.query(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at timestamp;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS image_url text;
+  `).catch((err) => console.error("Schema column ensure failed:", err));
+
   await setupAuth(app); // <-- Added await! Now the shield waits its turn!
   registerObjectStorageRoutes(app);
   await seed();
+
+  // Throttled activity tracker so authenticated users show as online
+  const lastActivityWrite = new Map<number, number>();
+  const ACTIVITY_THROTTLE_MS = 30 * 1000;
+
+  app.use("/api", (req, _res, next) => {
+    if (req.isAuthenticated && req.isAuthenticated() && req.user) {
+      const userId = (req.user as any).id;
+      const now = Date.now();
+      const prev = lastActivityWrite.get(userId) || 0;
+      if (now - prev >= ACTIVITY_THROTTLE_MS) {
+        lastActivityWrite.set(userId, now);
+        storage.updateLastActive(userId, new Date(now)).catch((err) =>
+          console.error("Failed to update lastActiveAt:", err)
+        );
+      }
+    }
+    next();
+  });
+
+  app.post("/api/heartbeat", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    const userId = (req.user as any).id;
+    const now = new Date();
+    lastActivityWrite.set(userId, now.getTime());
+    await storage.updateLastActive(userId, now);
+    res.json({ ok: true, lastActiveAt: now });
+  });
 
   app.get(api.users.list.path, async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
@@ -77,16 +120,36 @@ export async function registerRoutes(
     const role = req.query.role as string | undefined;
     const location = req.query.location as string | undefined;
     
-    const users = await storage.getUsers(role, location);
-    res.json(users);
+    const usersList = await storage.getUsers(role, location);
+    res.json(usersList.map(sanitizePublicUser));
+  });
+
+  // User Search (registered before /api/users/:id so "search" isn't treated as an ID)
+  app.get("/api/users/search", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    const currentUser = req.user as any;
+    const query = req.query.q as string;
+    
+    if (!query || query.trim().length < 2) {
+      return res.status(400).json({ error: "Search query must be at least 2 characters" });
+    }
+    
+    const includeAll = currentUser.isAdmin;
+    const usersList = await storage.searchUsers(query.trim(), includeAll);
+    res.json(includeAll ? usersList.map(sanitizeAdminUser) : usersList.map(sanitizePublicUser));
   });
 
   app.get(api.users.get.path, async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     
-    const user = await storage.getUser(Number(req.params.id));
+    const targetId = Number(req.params.id);
+    if (isNaN(targetId)) return res.status(400).json({ error: "Invalid user ID" });
+
+    const user = await storage.getUser(targetId);
     if (!user) return res.sendStatus(404);
-    res.json(user);
+
+    const currentUser = req.user as any;
+    res.json(user.id === currentUser.id ? sanitizeSelfUser(user) : sanitizePublicUser(user));
   });
 
   app.patch("/api/user", async (req, res, next) => {
@@ -135,14 +198,14 @@ export async function registerRoutes(
       
       // 3. Failsafe: Prevent Drizzle from crashing if the updates object is completely empty
       if (Object.keys(updates).length === 0) {
-        return res.json(req.user);
+        return res.json(sanitizeSelfUser(req.user as any));
       }
       
       const updatedUser = await storage.updateUser(userId, updates);
       
       req.login(updatedUser, (err) => {
         if (err) console.error("Session refresh error:", err);
-        res.json(updatedUser);
+        res.json(sanitizeSelfUser(updatedUser));
       });
 
     } catch (error) {
@@ -159,7 +222,7 @@ export async function registerRoutes(
     const conversationsWithUsers = await Promise.all(
       conversations.map(async (conv) => {
         const partner = await storage.getUser(conv.partnerId);
-        return { ...conv, partner };
+        return { ...conv, partner: partner ? sanitizePublicUser(partner) : undefined };
       })
     );
     
@@ -196,18 +259,28 @@ export async function registerRoutes(
     if (!req.isAuthenticated()) return res.sendStatus(401);
     const userId = (req.user as any).id;
     const sender = req.user as any;
-    const { receiverId, content } = req.body;
+    const { receiverId, content, imageUrl } = req.body;
     
     const parsedReceiverId = Number(receiverId);
     if (!receiverId || isNaN(parsedReceiverId) || parsedReceiverId <= 0) {
       return res.status(400).json({ error: "Valid receiverId is required" });
     }
-    
-    if (!content || typeof content !== "string" || content.trim().length === 0) {
-      return res.status(400).json({ error: "Message content is required" });
+
+    const trimmedContent = typeof content === "string" ? content.trim() : "";
+    const validImageUrl =
+      typeof imageUrl === "string" && imageUrl.startsWith("/objects/")
+        ? imageUrl.trim()
+        : null;
+
+    if (imageUrl && !validImageUrl) {
+      return res.status(400).json({ error: "Invalid image URL" });
     }
     
-    if (content.length > 2000) {
+    if (trimmedContent.length === 0 && !validImageUrl) {
+      return res.status(400).json({ error: "Message content or photo is required" });
+    }
+    
+    if (trimmedContent.length > 2000) {
       return res.status(400).json({ error: "Message too long (max 2000 characters)" });
     }
     
@@ -223,13 +296,15 @@ export async function registerRoutes(
     const message = await storage.createMessage({
       senderId: userId,
       receiverId: parsedReceiverId,
-      content: content.trim(),
+      content: trimmedContent,
+      imageUrl: validImageUrl,
     });
     
     if (receiver.emailOnMessage) {
       sendMessageNotificationEmail(
         { username: receiver.username, email: receiver.email },
-        { username: sender.username }
+        { username: sender.username },
+        { hasPhoto: Boolean(validImageUrl) }
       ).catch(err => console.error("Failed to send message notification:", err));
     }
     
@@ -290,8 +365,8 @@ export async function registerRoutes(
     const currentUser = req.user as any;
     if (!currentUser.isAdmin) return res.status(403).json({ error: "Admin access required" });
     
-    const users = await storage.getAllUsersForAdmin();
-    res.json(users);
+    const usersList = await storage.getAllUsersForAdmin();
+    res.json(usersList.map(sanitizeAdminUser));
   });
 
   app.post("/api/admin/users/:id/shadow-ban", async (req, res) => {
@@ -310,7 +385,7 @@ export async function registerRoutes(
     const user = await storage.shadowBanUser(targetId, banned === true);
     if (!user) return res.status(404).json({ error: "User not found" });
     
-    res.json(user);
+    res.json(sanitizeAdminUser(user));
   });
 
   app.delete("/api/admin/users/:id", async (req, res) => {
@@ -351,7 +426,7 @@ export async function registerRoutes(
     const user = await storage.setUserAdmin(targetId, isAdmin === true);
     if (!user) return res.status(404).json({ error: "User not found" });
     
-    res.json(user);
+    res.json(sanitizeAdminUser(user));
   });
 
   app.post("/api/admin/send-profile-pic-reminders", async (req, res) => {
@@ -386,21 +461,6 @@ export async function registerRoutes(
       failed,
       total: usersWithoutPics.length
     });
-  });
-
-  // User Search
-  app.get("/api/users/search", async (req, res) => {
-    if (!req.isAuthenticated()) return res.sendStatus(401);
-    const currentUser = req.user as any;
-    const query = req.query.q as string;
-    
-    if (!query || query.trim().length < 2) {
-      return res.status(400).json({ error: "Search query must be at least 2 characters" });
-    }
-    
-    const includeAll = currentUser.isAdmin;
-    const users = await storage.searchUsers(query.trim(), includeAll);
-    res.json(users);
   });
 
   // Self-delete account
@@ -454,13 +514,26 @@ export async function registerRoutes(
     let totalWeight = 0;
     let matchedWeight = 0;
     
+    const normalizeHabit = (field: string, value: string) => {
+      if (field === "drinking") {
+        if (value === "No") return "Never";
+        if (value === "Sometimes") return "Socially";
+        if (value === "Yes") return "Regularly";
+      }
+      if (field === "smoking") {
+        if (value === "No") return "Never";
+        if (value === "Yes") return "Regularly";
+      }
+      return value;
+    };
+
     for (const { field, label, weight } of matchFields) {
       const currentValue = (currentUser as any)[field];
       const targetValue = (targetUser as any)[field];
       
       if (currentValue && targetValue) {
         totalWeight += weight;
-        const isMatch = currentValue === targetValue;
+        const isMatch = normalizeHabit(field, currentValue) === normalizeHabit(field, targetValue);
         if (isMatch) {
           matchedWeight += weight;
         }
@@ -531,7 +604,11 @@ export async function registerRoutes(
       reports.map(async (report) => {
         const reporter = await storage.getUser(report.reporterId);
         const reportedUser = report.reportedUserId ? await storage.getUser(report.reportedUserId) : null;
-        return { ...report, reporter, reportedUser };
+        return {
+          ...report,
+          reporter: reporter ? sanitizeAdminUser(reporter) : null,
+          reportedUser: reportedUser ? sanitizeAdminUser(reportedUser) : null,
+        };
       })
     );
     
@@ -574,30 +651,6 @@ export async function registerRoutes(
   });
 
   // Status Updates
-  app.post("/api/status", async (req, res) => {
-    if (!req.isAuthenticated()) return res.sendStatus(401);
-    const userId = (req.user as any).id;
-    const { content } = req.body;
-    
-    if (!content || typeof content !== "string" || content.trim().length === 0) {
-      return res.status(400).json({ error: "Status content is required" });
-    }
-    
-    if (content.length > 280) {
-      return res.status(400).json({ error: "Status too long (max 280 characters)" });
-    }
-    
-    const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
-    
-    const status = await storage.createStatusUpdate({
-      userId,
-      content: content.trim(),
-      expiresAt,
-    });
-    
-    res.json(status);
-  });
-
   app.get("/api/status", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     
@@ -607,7 +660,7 @@ export async function registerRoutes(
     const statusesWithUsers = await Promise.all(
       statuses.map(async (status) => {
         const user = await storage.getUser(status.userId);
-        return { ...status, user };
+        return { ...status, user: user ? sanitizePublicUser(user) : undefined };
       })
     );
     

@@ -25,8 +25,8 @@ export default function ResetPassword() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (password.length < 10) {
-      toast({ title: "Password must be at least 10 characters", variant: "destructive" });
+    if (password.length < 6) {
+      toast({ title: "Password must be at least 6 characters", variant: "destructive" });
       return;
     }
     
@@ -136,7 +136,7 @@ export default function ResetPassword() {
           </Link>
         </div>
 
-        <div className="bg-white rounded-3xl shadow-xl border border-white/50 backdrop-blur-sm p-8">
+        <div className="bg-white rounded-3xl shadow-xl border border-white/50 backdrop-blur-sm p-8 light-surface">
           <h2 className="text-xl font-semibold text-gray-900 mb-2 text-center">Set New Password</h2>
           <p className="text-gray-600 mb-6 text-center text-sm">
             Make a new password, n make it STRONK.
@@ -158,7 +158,7 @@ export default function ResetPassword() {
                 data-testid="input-new-password"
                 className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 outline-none transition-all"
                 placeholder="Enter da new pass"
-                minLength={10}
+                minLength={6}
               />
             </div>
 
@@ -171,7 +171,7 @@ export default function ResetPassword() {
                 data-testid="input-confirm-password"
                 className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 outline-none transition-all"
                 placeholder="Confirm dat shi"
-                minLength={10}
+                minLength={6}
               />
             </div>
 

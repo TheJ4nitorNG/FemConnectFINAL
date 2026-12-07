@@ -11,10 +11,19 @@ export function registerObjectStorageRoutes(app: Express): void {
   // 1. Give the frontend a URL to upload to
   app.post("/api/uploads/request-url", isAuthenticated, async (req, res) => {
     try {
-      const { name, contentType } = req.body;
+      const { name, size, contentType } = req.body;
       if (!name) return res.status(400).json({ error: "Missing required field: name" });
 
-      const ext = name.split('.').pop() || 'png';
+      if (contentType && !String(contentType).startsWith("image/")) {
+        return res.status(400).json({ error: "Only image uploads are allowed" });
+      }
+      if (size && Number(size) > 10 * 1024 * 1024) {
+        return res.status(400).json({ error: "File size must be 10MB or less" });
+      }
+
+      const rawExt = String(name).split('.').pop()?.toLowerCase() || 'png';
+      const allowedExts = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif']);
+      const ext = allowedExts.has(rawExt) ? rawExt : 'png';
       const filename = `${randomUUID()}.${ext}`;
 
       res.json({
@@ -40,14 +49,29 @@ export function registerObjectStorageRoutes(app: Express): void {
         return res.status(500).json({ error: "Server storage configuration is missing." });
       }
 
+      const contentType = req.headers['content-type'] || 'application/octet-stream';
+      if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
+        return res.status(400).json({ error: "Only image files are allowed" });
+      }
+
+      const MAX_BYTES = 10 * 1024 * 1024;
       // Read the raw binary file from the frontend
       const chunks: Buffer[] = [];
+      let totalBytes = 0;
       for await (const chunk of req) {
-        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        totalBytes += buf.length;
+        if (totalBytes > MAX_BYTES) {
+          return res.status(413).json({ error: "Image must be 10MB or less" });
+        }
+        chunks.push(buf);
       }
       const buffer = Buffer.concat(chunks);
 
-      const filename = req.params.filename;
+      const filename = req.params.filename.replace(/[^a-zA-Z0-9._-]/g, "");
+      if (!filename) {
+        return res.status(400).json({ error: "Invalid filename" });
+      }
       const url = `${supabaseUrl}/storage/v1/object/profile-pictures/${filename}`;
 
       // Push it to Supabase!
@@ -55,7 +79,7 @@ export function registerObjectStorageRoutes(app: Express): void {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${supabaseKey}`,
-          'Content-Type': req.headers['content-type'] || 'application/octet-stream',
+          'Content-Type': contentType,
         },
         body: buffer
       });
