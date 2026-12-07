@@ -42,10 +42,11 @@ export function registerObjectStorageRoutes(app: Express): void {
   app.put("/api/uploads/relay/:filename", isAuthenticated, async (req, res) => {
     try {
       const supabaseUrl = process.env.SUPABASE_URL;
-      const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      const supabaseKey =
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
 
       if (!supabaseUrl || !supabaseKey) {
-        console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY env variables!");
+        console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY env variables!");
         return res.status(500).json({ error: "Server storage configuration is missing." });
       }
 
@@ -74,10 +75,11 @@ export function registerObjectStorageRoutes(app: Express): void {
       }
       const url = `${supabaseUrl}/storage/v1/object/profile-pictures/${filename}`;
 
-      // Push it to Supabase!
+      // Push it to Supabase! (Include both apikey and Authorization so both sb_secret_ and legacy service_role keys work)
       const uploadRes = await fetch(url, {
         method: 'POST',
         headers: {
+          'apikey': supabaseKey,
           'Authorization': `Bearer ${supabaseKey}`,
           'Content-Type': contentType,
         },
