@@ -104,6 +104,10 @@ export async function registerRoutes(
     next();
   });
 
+  app.get("/api/health", (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+
   app.post("/api/heartbeat", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     const userId = (req.user as any).id;
