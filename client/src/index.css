@@ -207,7 +207,7 @@ select:-webkit-autofill {
 }
 
 /* Light-only cards (Auth, Reset Password) must always keep dark text even when OS/theme is dark */
-.ios-input-fix,
+:root:not(.dark) .ios-input-fix,
 html.dark .light-surface input,
 html.dark .light-surface textarea,
 html.dark .light-surface select,
